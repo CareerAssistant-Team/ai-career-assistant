@@ -3,7 +3,6 @@ package com.careerassistant.auth.security;
 
 import com.careerassistant.auth.entity.User;
 import com.careerassistant.auth.service.GoogleAccountService;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import jakarta.servlet.ServletException;
@@ -18,6 +17,10 @@ import org.springframework.security.web.authentication.AuthenticationSuccessHand
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -29,12 +32,30 @@ public class GoogleOAuth2SuccessHandler
     private static final long LINK_REQUEST_EXPIRATION_MS =
             5 * 60 * 1000L;
 
+    private static final long OAUTH_CODE_EXPIRATION_MS =
+            60 * 1000L;
+
+    public static final String OAUTH_CODE_SESSION_ATTRIBUTE =
+            "GOOGLE_OAUTH_CODE";
+
+    public static final String OAUTH_TOKEN_SESSION_ATTRIBUTE =
+            "GOOGLE_OAUTH_ACCESS_TOKEN";
+
+    public static final String OAUTH_CODE_EXPIRY_SESSION_ATTRIBUTE =
+            "GOOGLE_OAUTH_CODE_EXPIRY";
+
+    private static final SecureRandom SECURE_RANDOM =
+            new SecureRandom();
+
     private final GoogleAccountService googleAccountService;
     private final JwtService jwtService;
     private final ObjectMapper objectMapper;
 
     @Value("${app.jwt.access-token-expiration:900}")
     private long accessTokenExpiration;
+
+    @Value("${app.frontend-base-url:http://localhost:5173}")
+    private String frontendBaseUrl;
 
     public GoogleOAuth2SuccessHandler(
             GoogleAccountService googleAccountService,
@@ -78,7 +99,7 @@ public class GoogleOAuth2SuccessHandler
 
                 if (storedUserId != null || storedTimestamp != null) {
 
-                    // Consume the linking request before processing it.
+                    // Consume the account-linking request before processing it.
                     session.removeAttribute(
                             GoogleLinkSessionAttributes.USER_ID
                     );
@@ -101,7 +122,6 @@ public class GoogleOAuth2SuccessHandler
             }
 
             User user;
-            String message;
 
             if (linkUserId != null) {
 
@@ -123,36 +143,77 @@ public class GoogleOAuth2SuccessHandler
                         googleUser
                 );
 
-                message = "Google account linked successfully";
+                // Preserve the existing account-linking response.
+                String accessToken =
+                        jwtService.generateAccessToken(user);
 
-            } else {
+                Map<String, Object> responseBody = new LinkedHashMap<>();
 
-                user = googleAccountService.processGoogleUser(googleUser);
+                responseBody.put("success", true);
+                responseBody.put("userId", user.getId());
+                responseBody.put("username", user.getUsername());
+                responseBody.put("email", user.getEmail());
+                responseBody.put(
+                        "message",
+                        "Google account linked successfully"
+                );
+                responseBody.put("accessToken", accessToken);
+                responseBody.put("tokenType", "Bearer");
+                responseBody.put("expiresIn", accessTokenExpiration);
 
-                message = "Google login successful";
+                response.setStatus(HttpServletResponse.SC_OK);
+                response.setContentType("application/json");
+                response.setCharacterEncoding("UTF-8");
+
+                objectMapper.writeValue(
+                        response.getWriter(),
+                        responseBody
+                );
+
+                return;
             }
 
-            String accessToken = jwtService.generateAccessToken(user);
+            // Normal Google login.
+            user = googleAccountService.processGoogleUser(googleUser);
 
-            Map<String, Object> responseBody = new LinkedHashMap<>();
+            String accessToken =
+                    jwtService.generateAccessToken(user);
 
-            responseBody.put("success", true);
-            responseBody.put("userId", user.getId());
-            responseBody.put("username", user.getUsername());
-            responseBody.put("email", user.getEmail());
-            responseBody.put("message", message);
-            responseBody.put("accessToken", accessToken);
-            responseBody.put("tokenType", "Bearer");
-            responseBody.put("expiresIn", accessTokenExpiration);
+            // Create a cryptographically random, one-time authorization code.
+            byte[] randomBytes = new byte[32];
+            SECURE_RANDOM.nextBytes(randomBytes);
 
-            response.setStatus(HttpServletResponse.SC_OK);
-            response.setContentType("application/json");
-            response.setCharacterEncoding("UTF-8");
+            String oneTimeCode = Base64.getUrlEncoder()
+                    .withoutPadding()
+                    .encodeToString(randomBytes);
 
-            objectMapper.writeValue(
-                    response.getWriter(),
-                    responseBody
+            // Store the code and JWT in the server-side HTTP session.
+            session = request.getSession(true);
+
+            session.setAttribute(
+                    OAUTH_CODE_SESSION_ATTRIBUTE,
+                    oneTimeCode
             );
+
+            session.setAttribute(
+                    OAUTH_TOKEN_SESSION_ATTRIBUTE,
+                    accessToken
+            );
+
+            session.setAttribute(
+                    OAUTH_CODE_EXPIRY_SESSION_ATTRIBUTE,
+                    System.currentTimeMillis() + OAUTH_CODE_EXPIRATION_MS
+            );
+
+            String redirectUrl =
+                    frontendBaseUrl.replaceAll("/+$", "")
+                            + "/oauth/callback?code="
+                            + URLEncoder.encode(
+                                    oneTimeCode,
+                                    StandardCharsets.UTF_8
+                            );
+
+            response.sendRedirect(redirectUrl);
 
         } catch (IllegalArgumentException exception) {
 
