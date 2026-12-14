@@ -1,0 +1,19 @@
+# LOCAL-ONLY CONFIGURATION
+# Copy this file to application-local.properties and fill in your own values.
+# Never commit application-local.properties to GitHub.
+
+# PostgreSQL (each developer uses their own local database credentials)
+spring.datasource.url=jdbc:postgresql://localhost:5432/assistant
+spring.datasource.username=postgres
+spring.datasource.password=CHANGE_ME_POSTGRES_PASSWORD
+
+# Gmail SMTP (use your own Gmail account and a newly generated App Password)
+spring.mail.username=your-email@gmail.com
+spring.mail.password=CHANGE_ME_GMAIL_APP_PASSWORD
+
+# JWT: Base64 encoding of 32 cryptographically random bytes (generate separately per developer)
+app.jwt.secret=CHANGE_ME_BASE64_32_BYTE_JWT_SECRET
+
+# Google OAuth2 (use a matching Client ID and Client Secret from Google Cloud)
+spring.security.oauth2.client.registration.google.client-id=CHANGE_ME_GOOGLE_CLIENT_ID
+spring.security.oauth2.client.registration.google.client-secret=CHANGE_ME_GOOGLE_CLIENT_SECRET
